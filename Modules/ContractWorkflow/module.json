@@ -1,0 +1,11 @@
+{
+    "name": "ContractWorkflow",
+    "alias": "contractworkflow",
+    "description": "Contractor onboarding and review workflow",
+    "keywords": ["contractor", "contracts", "workflow"],
+    "priority": 0,
+    "providers": [
+        "Modules\\ContractWorkflow\\App\\Providers\\ContractWorkflowServiceProvider"
+    ],
+    "files": []
+}
