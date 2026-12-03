@@ -15,6 +15,7 @@ class ContractorApplication extends Model
         'is_driver_owner' => 'boolean',
         'supplemental_insurance_accepted' => 'boolean',
         'supplemental_insurance_accepted_at' => 'datetime',
+        'ceo_signed_at' => 'datetime',
         'cooperation_start' => 'date:Y-m-d',
         'cooperation_end' => 'date:Y-m-d',
         'transport_reviewed_at' => 'datetime',

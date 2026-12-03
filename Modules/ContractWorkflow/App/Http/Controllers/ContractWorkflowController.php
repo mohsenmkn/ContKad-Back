@@ -13,6 +13,7 @@ use Illuminate\Validation\ValidationException;
 use Modules\Auth\App\Models\User;
 use Modules\Auth\App\Services\AuthService;
 use Modules\ContractWorkflow\App\Models\ContractSite;
+use Modules\ContractWorkflow\App\Models\CompanyLetterhead;
 use Modules\ContractWorkflow\App\Models\ContractorApplication;
 use Modules\ContractWorkflow\App\Models\ContractorApplicationDocument;
 use Modules\ContractWorkflow\App\Models\SafetyChecklistItem;
@@ -296,7 +297,59 @@ class ContractWorkflowController extends Controller
     {
         abort_unless($application->user_id === $request->user()->id || $request->user()->can('contractworkflow.legal.review') || $request->user()->can('contractworkflow.ceo.sign'), 403);
         abort_unless($application->status === 'contract_signed', 404);
-        return view('contractworkflow::contract', ['application' => $application]);
+        $letterhead = CompanyLetterhead::first();
+        return view('contractworkflow::contract', [
+            'application' => $application,
+            'letterhead' => $this->letterheadData($letterhead),
+        ]);
+    }
+
+    public function letterhead()
+    {
+        return response()->json(['data' => $this->letterheadData(CompanyLetterhead::first())]);
+    }
+
+    public function saveLetterhead(Request $request)
+    {
+        $data = $request->validate([
+            'company_name' => ['required', 'string', 'max:180'],
+            'brand_line' => ['nullable', 'string', 'max:255'],
+            'registration_number' => ['nullable', 'string', 'max:100'],
+            'address' => ['nullable', 'string', 'max:500'],
+            'phone' => ['nullable', 'string', 'max:50'],
+            'email' => ['nullable', 'email', 'max:160'],
+            'website' => ['nullable', 'string', 'max:180'],
+            'logo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
+            'remove_logo' => ['nullable', 'boolean'],
+        ]);
+
+        $record = CompanyLetterhead::first() ?? new CompanyLetterhead();
+        $previousLogo = $record->logo_path;
+        $record->fill(collect($data)->except(['logo', 'remove_logo'])->all());
+        if ($request->hasFile('logo')) {
+            $record->logo_path = $request->file('logo')->store('company-letterheads', 'local');
+        } elseif ($request->boolean('remove_logo')) {
+            $record->logo_path = null;
+        }
+        $record->save();
+
+        if ($previousLogo && $previousLogo !== $record->logo_path) {
+            Storage::disk('local')->delete($previousLogo);
+        }
+
+        return response()->json(['data' => $this->letterheadData($record), 'message' => 'سربرگ شرکت ذخیره شد.']);
+    }
+
+    private function letterheadData(?CompanyLetterhead $record): ?array
+    {
+        if (!$record) return null;
+        $data = $record->only(['company_name', 'brand_line', 'registration_number', 'address', 'phone', 'email', 'website']);
+        $data['logo_data_uri'] = null;
+        if ($record->logo_path && Storage::disk('local')->exists($record->logo_path)) {
+            $mime = Storage::disk('local')->mimeType($record->logo_path) ?: 'image/png';
+            $data['logo_data_uri'] = 'data:'.$mime.';base64,'.base64_encode(Storage::disk('local')->get($record->logo_path));
+        }
+        return $data;
     }
 
     public function sites()
@@ -315,11 +368,92 @@ class ContractWorkflowController extends Controller
         return response()->json(['site' => $site], 201);
     }
 
+    public function employerContracts()
+    {
+        $allocated = ContractorApplication::query()
+            ->selectRaw('site_id, vehicle_type, COUNT(*) as total')
+            ->whereNotNull('site_id')
+            ->whereNotIn('status', ['draft', 'submitted', 'transport_returned', 'rejected'])
+            ->groupBy('site_id', 'vehicle_type')
+            ->get()
+            ->groupBy('site_id');
+
+        $contracts = ContractSite::query()
+            ->where('is_active', true)
+            ->whereNotNull('contract_number')
+            ->orderByDesc('id')
+            ->get()
+            ->map(function (ContractSite $contract) use ($allocated) {
+                $contract->setAttribute('allocated_vehicle_counts', $allocated->get($contract->id, collect())
+                    ->mapWithKeys(fn ($row) => [$row->vehicle_type => (int) $row->total]));
+                return $contract;
+            });
+
+        return response()->json(['data' => $contracts, 'vehicle_types' => $this->vehicleTypes()]);
+    }
+
+    public function createEmployerContract(Request $request)
+    {
+        $types = array_keys($this->vehicleTypes());
+        $data = $request->validate([
+            'subject' => ['required', 'string', 'max:255'],
+            'contract_number' => ['required', 'string', 'max:100'],
+            'start_date' => ['required', 'date'],
+            'end_date' => ['required', 'date', 'after_or_equal:start_date'],
+            'project_name' => ['required', 'string', 'max:160'],
+            'vehicle_requests' => ['required', 'array', 'min:1'],
+            'vehicle_requests.*.vehicle_type' => ['required', 'distinct', Rule::in($types)],
+            'vehicle_requests.*.quantity' => ['required', 'integer', 'min:1', 'max:10000'],
+        ]);
+
+        $contract = ContractSite::create([
+            'name' => $data['project_name'],
+            'project_name' => $data['project_name'],
+            'contract_reference' => $data['contract_number'],
+            'subject' => $data['subject'],
+            'contract_number' => $data['contract_number'],
+            'start_date' => $data['start_date'],
+            'end_date' => $data['end_date'],
+            'vehicle_requests' => $data['vehicle_requests'],
+            'is_active' => true,
+        ]);
+
+        return response()->json(['contract' => $contract], 201);
+    }
+
     public function transportQueue()
     {
         $applications = ContractorApplication::with(['contractor:id,name,mobile', 'documents', 'site'])
             ->where('status', 'submitted')->latest()->paginate(25);
         return response()->json($this->queueData($applications));
+    }
+
+    public function managementApplications()
+    {
+        $applications = ContractorApplication::with(['contractor:id,name,mobile', 'documents', 'site', 'trainings'])
+            ->latest()
+            ->get()
+            ->map(fn ($application) => $this->applicationData($application))
+            ->values();
+
+        return response()->json(['data' => $applications]);
+    }
+
+    public function managementApplication(ContractorApplication $application)
+    {
+        $application->load(['contractor:id,name,mobile', 'documents', 'site', 'trainings']);
+        return response()->json(['data' => $this->applicationData($application)]);
+    }
+
+    public function previewDocument(ContractorApplicationDocument $document)
+    {
+        abort_unless(in_array($document->mime_type, ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp'], true), 415, 'پیش‌نمایش این نوع تصویر پشتیبانی نمی‌شود.');
+        abort_unless(Storage::disk('local')->exists($document->path), 404);
+
+        return response()->file(Storage::disk('local')->path($document->path), [
+            'Content-Type' => $document->mime_type,
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
     }
 
     public function transportReview(Request $request, ContractorApplication $application)
@@ -336,6 +470,13 @@ class ContractWorkflowController extends Controller
             'documents.*.approved' => ['required', 'boolean'],
             'documents.*.note' => ['nullable', 'string', 'max:1000'],
         ]);
+
+        if ($data['action'] === 'forward') {
+            $employerContract = ContractSite::query()->whereKey($data['site_id'])->whereNotNull('contract_number')->first();
+            abort_unless($employerContract, 422, 'پروژه باید از یک قرارداد کارفرمایی ثبت‌شده انتخاب شود.');
+            $data['cooperation_start'] = $employerContract->start_date?->format('Y-m-d');
+            $data['cooperation_end'] = $employerContract->end_date?->format('Y-m-d');
+        }
 
         $application->load('documents');
         $reviews = collect($data['documents'])->keyBy('id');

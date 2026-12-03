@@ -31,6 +31,7 @@ class RolesAndPermissionsSeeder extends Seeder
             'contractworkflow.hr.review',
             'contractworkflow.hr.approve',
             'contractworkflow.ceo.sign',
+            'system_settings.manage',
         ];
 
         foreach ($permissions as $permission) {

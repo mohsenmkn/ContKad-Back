@@ -27,6 +27,13 @@ Route::middleware('auth:sanctum')->group(function () {
 });
 
 Route::middleware(['auth:sanctum', 'user.can_login'])->group(function () {
+    Route::get('/letterhead', [ContractWorkflowController::class, 'letterhead'])->middleware('permission:system_settings.manage');
+    Route::post('/letterhead', [ContractWorkflowController::class, 'saveLetterhead'])->middleware('permission:system_settings.manage');
+    Route::get('/employer-contracts', [ContractWorkflowController::class, 'employerContracts'])->middleware('permission:contractworkflow.transport.review|contractworkflow.sites.manage');
+    Route::post('/employer-contracts', [ContractWorkflowController::class, 'createEmployerContract'])->middleware('permission:contractworkflow.sites.manage');
+    Route::get('/applications/management', [ContractWorkflowController::class, 'managementApplications'])->middleware('permission:users.read');
+    Route::get('/applications/management/{application}', [ContractWorkflowController::class, 'managementApplication'])->middleware('permission:users.read');
+    Route::get('/documents/{document}/preview', [ContractWorkflowController::class, 'previewDocument'])->middleware('permission:users.read');
     Route::get('/transport/queue', [ContractWorkflowController::class, 'transportQueue'])->middleware('permission:contractworkflow.transport.review');
     Route::post('/applications/{application}/transport-review', [ContractWorkflowController::class, 'transportReview'])->middleware('permission:contractworkflow.transport.review');
 
